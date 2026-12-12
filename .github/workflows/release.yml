@@ -9,11 +9,16 @@ permissions:
   contents: write
   packages: write
   pull-requests: write
+  id-token: write # NuGet Trusted Publishing (OIDC), voir docs/adr/0008
 
 jobs:
   release:
     runs-on: ubuntu-latest
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Niveau job : le `if` d'une etape ne voit pas l'env de cette meme etape.
+    # Vide tant que NUGET_USER (nom de profil nuget.org) n'est pas pose -> push saute.
+    env:
+      NUGET_USER: ${{ secrets.NUGET_USER }}
     
     steps:
     - name: Checkout
@@ -114,13 +119,21 @@ jobs:
         github_token: ${{ secrets.GITHUB_TOKEN }}
         custom_tag: ${{ steps.get_version.outputs.new_version }}
     
-#    - name: Push to NuGet
-#      if: steps.should_release.outputs.new_release == 'true'
-#      run: |
-#        dotnet nuget push ./artifacts/*.nupkg \
-#          --api-key ${{ secrets.NUGET_API_KEY }} \
-#          --source https://api.nuget.org/v3/index.json \
-#          --skip-duplicate
+    # Login adjacent au push : la cle echangee ne vit qu'environ 1 h.
+    - name: NuGet login (OIDC -> short-lived key)
+      id: login
+      if: steps.should_release.outputs.new_release == 'true' && env.NUGET_USER != ''
+      uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+      with:
+        user: ${{ env.NUGET_USER }}
+
+    - name: Push to NuGet
+      if: steps.should_release.outputs.new_release == 'true' && env.NUGET_USER != ''
+      run: |
+        dotnet nuget push ./artifacts/*.nupkg \
+          --api-key ${{ steps.login.outputs.NUGET_API_KEY }} \
+          --source https://api.nuget.org/v3/index.json \
+          --skip-duplicate
     
     - name: Create GitHub Release
       if: steps.should_release.outputs.new_release == 'true'
